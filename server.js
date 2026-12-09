@@ -36,22 +36,29 @@ app.decorate('authenticate', async (request, reply) => {
   try {
     await request.jwtVerify();
   } catch {
-    reply.code(401).send({ error: 'Unauthorized' });
+    return reply.code(401).send({ error: 'Unauthorized' });
   }
 });
 
-app.get('/', (request, reply) => {
-  reply.send({ message: 'WGWAnime API is live' });
-});
+app.get('/', async () => ({
+  message: 'WGWAnime API is live',
+}));
 
 app.register(authRoutes, { prefix: '/api/auth' });
 app.register(watchlistRoutes, { prefix: '/api/watchlist' });
 app.register(reviewRoutes, { prefix: '/api/reviews' });
 app.register(socialRoutes, { prefix: '/api/social' });
 app.register(recsRoutes, { prefix: '/api/recommendations' });
-app.register(animeRoutes, { prefix: '/api/jikan' });
 
-const PORT = process.env.PORT || 3000;
+app.register(async (instance) => {
+  await animeRoutes(instance);
+}, { prefix: '/api/anime' });
+
+app.register(async (instance) => {
+  await animeRoutes(instance);
+}, { prefix: '/api' });
+
+const PORT = Number(process.env.PORT) || 3000;
 
 export default async (req, res) => {
   await app.ready();
@@ -59,10 +66,10 @@ export default async (req, res) => {
 };
 
 if (process.env.NODE_ENV !== 'production') {
-  app.listen({ port: PORT, host: '0.0.0.0' }, (err) => {
-    if (err) {
-      app.log.error(err);
-      process.exit(1);
-    }
-  });
+  try {
+    await app.listen({ port: PORT, host: '0.0.0.0' });
+  } catch (error) {
+    app.log.error(error);
+    process.exit(1);
+  }
 }

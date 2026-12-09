@@ -1,84 +1,291 @@
 import Watchlist from '../models/Watchlist.js';
-import Activity  from '../models/Activity.js';
+import Activity from '../models/Activity.js';
+
+const STATUSES = ['watching', 'completed', 'planning', 'paused', 'dropped'];
+const MAX_TITLE_LENGTH = 300;
+const MAX_IMAGE_URL_LENGTH = 500;
+const MAX_EPISODES = 20000;
+
+function getAnimeIdentity(params = {}, body = {}) {
+  const provider = String(
+    body.provider ?? params.provider ?? process.env.ANIME_PROVIDER ?? 'tenrai',
+  ).trim().toLowerCase();
+
+  const rawProviderId = body.providerId
+    ?? params.providerId
+    ?? body.malId
+    ?? params.malId;
+
+  if (!/^[a-z0-9-]{1,30}$/.test(provider)) {
+    return null;
+  }
+
+  if (rawProviderId === undefined || rawProviderId === null) {
+    return null;
+  }
+
+  const providerId = String(rawProviderId).trim();
+
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(providerId)) {
+    return null;
+  }
+
+  const rawMalId = body.malId ?? params.malId;
+  const malId = rawMalId !== undefined && rawMalId !== null
+    ? Number(rawMalId)
+    : null;
+
+  return {
+    provider,
+    providerId,
+    malId: Number.isSafeInteger(malId) && malId > 0 ? malId : null,
+  };
+}
+
+function getIdentityFilter(userId, identity) {
+  return {
+    userId,
+    provider: identity.provider,
+    providerId: identity.providerId,
+  };
+}
+
+function actionLabel(status) {
+  const labels = {
+    watching: 'started watching',
+    completed: 'completed',
+    planning: 'plans to watch',
+    paused: 'put on hold',
+    dropped: 'dropped',
+  };
+
+  return labels[status] ?? 'updated';
+}
+
+function isValidStatus(status) {
+  return STATUSES.includes(status);
+}
+
+function isEpisodeCount(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= MAX_EPISODES;
+}
+
+function isValidImageUrl(value) {
+  if (value === '') {
+    return true;
+  }
+
+  if (typeof value !== 'string' || value.length > MAX_IMAGE_URL_LENGTH) {
+    return false;
+  }
+
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function recordActivity(userId, entry) {
+  return Activity.create({
+    userId,
+    action: actionLabel(entry.status),
+    provider: entry.provider,
+    providerId: entry.providerId,
+    malId: entry.malId,
+    animeTitle: entry.title,
+    imageUrl: entry.imageUrl,
+  });
+}
 
 export async function getWatchlist(request, reply) {
   const { status } = request.query;
   const filter = { userId: request.user._id };
-  if (status) filter.status = status;
+
+  if (status !== undefined) {
+    if (!isValidStatus(status)) {
+      return reply.code(400).send({ error: 'Invalid watchlist status' });
+    }
+
+    filter.status = status;
+  }
 
   const data = await Watchlist.find(filter).sort({ updatedAt: -1 });
-  reply.send({ data });
+
+  return reply.send({ data });
 }
 
 export async function getEntry(request, reply) {
-  const entry = await Watchlist.findOne({
-    userId: request.user._id,
-    malId:  parseInt(request.params.malId, 10),
-  });
-  if (!entry) return reply.code(404).send({ error: 'Not found' });
-  reply.send(entry);
+  const identity = getAnimeIdentity(request.params);
+
+  if (!identity) {
+    return reply.code(400).send({ error: 'Anime ID is required' });
+  }
+
+  const entry = await Watchlist.findOne(
+    getIdentityFilter(request.user._id, identity),
+  );
+
+  if (!entry) {
+    return reply.code(404).send({ error: 'Entry not found' });
+  }
+
+  return reply.send(entry);
 }
 
 export async function upsertEntry(request, reply) {
-  const { malId, title, imageUrl, totalEpisodes, status, progress } = request.body;
+  const {
+    title,
+    imageUrl,
+    totalEpisodes,
+    status,
+    progress,
+  } = request.body ?? {};
 
-  const entry = await Watchlist.findOneAndUpdate(
-    { userId: request.user._id, malId },
-    { title, imageUrl, totalEpisodes, status, progress },
-    { upsert: true, new: true, runValidators: true }
-  );
+  const identity = getAnimeIdentity({}, request.body ?? {});
 
-  // log activity
-  await Activity.create({
-    userId:     request.user._id,
-    action:     actionLabel(status),
-    malId,
-    animeTitle: title,
-    imageUrl:   imageUrl ?? '',
-  });
+  if (!identity) {
+    return reply.code(400).send({ error: 'Anime ID is required' });
+  }
 
-  reply.code(201).send(entry);
-}
+  if (
+    typeof title !== 'string' ||
+    !title.trim() ||
+    title.trim().length > MAX_TITLE_LENGTH
+  ) {
+    return reply.code(400).send({ error: 'Anime title is required' });
+  }
 
-export async function updateEntry(request, reply) {
-  const { status, progress } = request.body;
-  const malId = parseInt(request.params.malId, 10);
+  if (status !== undefined && !isValidStatus(status)) {
+    return reply.code(400).send({ error: 'Invalid watchlist status' });
+  }
 
-  const entry = await Watchlist.findOneAndUpdate(
-    { userId: request.user._id, malId },
-    { ...(status   !== undefined && { status }),
-      ...(progress !== undefined && { progress }) },
-    { new: true }
-  );
+  if (imageUrl !== undefined && !isValidImageUrl(imageUrl)) {
+    return reply.code(400).send({ error: 'Invalid image URL' });
+  }
 
-  if (!entry) return reply.code(404).send({ error: 'Entry not found' });
+  if (totalEpisodes !== undefined && !isEpisodeCount(totalEpisodes)) {
+    return reply.code(400).send({ error: 'Invalid total episodes' });
+  }
 
-  if (status) {
-    await Activity.create({
-      userId:     request.user._id,
-      action:     actionLabel(status),
-      malId,
-      animeTitle: entry.title,
-      imageUrl:   entry.imageUrl,
+  if (progress !== undefined && !isEpisodeCount(progress)) {
+    return reply.code(400).send({ error: 'Invalid episode progress' });
+  }
+
+  const filter = getIdentityFilter(request.user._id, identity);
+  const existingEntry = await Watchlist.findOne(filter);
+
+  // 0 means the total is unknown, so there is nothing to cap against.
+  const knownTotal = totalEpisodes ?? existingEntry?.totalEpisodes ?? 0;
+
+  if (progress !== undefined && knownTotal > 0 && progress > knownTotal) {
+    return reply.code(400).send({
+      error: 'Progress cannot exceed the total number of episodes',
     });
   }
 
-  reply.send(entry);
+  // Only fields that were sent are changed. On insert, the filter fields
+  // (user, provider, providerId) are copied in by the upsert itself.
+  const entry = await Watchlist.findOneAndUpdate(
+    filter,
+    {
+      title: title.trim(),
+      ...(identity.malId !== null && { malId: identity.malId }),
+      ...(imageUrl !== undefined && { imageUrl }),
+      ...(totalEpisodes !== undefined && { totalEpisodes }),
+      ...(status !== undefined && { status }),
+      ...(progress !== undefined && { progress }),
+    },
+    {
+      upsert: true,
+      new: true,
+      runValidators: true,
+      setDefaultsOnInsert: true,
+    },
+  );
+
+  const statusChanged = existingEntry !== null
+    && status !== undefined
+    && status !== existingEntry.status;
+
+  if (!existingEntry || statusChanged) {
+    await recordActivity(request.user._id, entry);
+  }
+
+  return reply.code(existingEntry ? 200 : 201).send(entry);
+}
+
+export async function updateEntry(request, reply) {
+  const { status, progress } = request.body ?? {};
+  const identity = getAnimeIdentity(request.params, request.body ?? {});
+
+  if (!identity) {
+    return reply.code(400).send({ error: 'Anime ID is required' });
+  }
+
+  if (status === undefined && progress === undefined) {
+    return reply.code(400).send({ error: 'No updates provided' });
+  }
+
+  if (status !== undefined && !isValidStatus(status)) {
+    return reply.code(400).send({ error: 'Invalid watchlist status' });
+  }
+
+  if (progress !== undefined && !isEpisodeCount(progress)) {
+    return reply.code(400).send({ error: 'Invalid episode progress' });
+  }
+
+  const entry = await Watchlist.findOne(
+    getIdentityFilter(request.user._id, identity),
+  );
+
+  if (!entry) {
+    return reply.code(404).send({ error: 'Entry not found' });
+  }
+
+  if (
+    progress !== undefined &&
+    entry.totalEpisodes > 0 &&
+    progress > entry.totalEpisodes
+  ) {
+    return reply.code(400).send({
+      error: 'Progress cannot exceed the total number of episodes',
+    });
+  }
+
+  const statusChanged = status !== undefined && status !== entry.status;
+
+  if (status !== undefined) {
+    entry.status = status;
+  }
+
+  if (progress !== undefined) {
+    entry.progress = progress;
+  }
+
+  await entry.save();
+
+  if (statusChanged) {
+    await recordActivity(request.user._id, entry);
+  }
+
+  return reply.send(entry);
 }
 
 export async function removeEntry(request, reply) {
-  const malId = parseInt(request.params.malId, 10);
-  await Watchlist.findOneAndDelete({ userId: request.user._id, malId });
-  reply.code(204).send();
-}
+  const identity = getAnimeIdentity(request.params);
 
-function actionLabel(status) {
-  const map = {
-    watching:  'started watching',
-    completed: 'completed',
-    planning:  'plans to watch',
-    paused:    'put on hold',
-    dropped:   'dropped',
-  };
-  return map[status] ?? 'updated';
+  if (!identity) {
+    return reply.code(400).send({ error: 'Anime ID is required' });
+  }
+
+  const entry = await Watchlist.findOneAndDelete(
+    getIdentityFilter(request.user._id, identity),
+  );
+
+  if (!entry) {
+    return reply.code(404).send({ error: 'Entry not found' });
+  }
+
+  return reply.code(204).send();
 }

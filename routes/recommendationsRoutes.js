@@ -1,8 +1,15 @@
-import { authenticate }                                                        from '../middlewares/authMiddleware.js';
-import { getRecommendations, getSimilarTo, dismissRecommendation }            from '../controllers/recommendationsController.js';
+
+import { authenticate } from '../middlewares/authMiddleware.js';
+import {
+  getRecommendations,
+  getSimilarTo,
+  dismissRecommendation,
+} from '../controllers/recommendationsController.js';
 
 export default async function recommendationsRoutes(app) {
-  app.get(   '/',                { preHandler: authenticate }, getRecommendations);
-  app.get(   '/similar/:malId',  { preHandler: authenticate }, getSimilarTo);
-  app.delete('/:malId',          { preHandler: authenticate }, dismissRecommendation);
+  const protectedRoute = { preHandler: authenticate };
+
+  app.get('/', protectedRoute, getRecommendations);
+  app.get('/similar/:providerId', protectedRoute, getSimilarTo);
+  app.delete('/:providerId', protectedRoute, dismissRecommendation);
 }

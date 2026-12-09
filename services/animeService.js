@@ -1,126 +1,296 @@
+import { executeProviderOperation } from './anime/providerContract.js';
+import { getDefaultProvider } from './anime/providerRegistry.js';
+import { registerAnimeProviders } from './anime/registerProviders.js';
+import {
+    normalizeAnime,
+    normalizeAnimeResponse,
+    normalizeCharactersResponse,
+    normalizeCharacterSearchResponse,
+    normalizeCharacterProfileResponse,
+    normalizePeopleResponse,
+    normalizePersonResponse,
+    normalizeProducersResponse,
+    normalizeProducerResponse,
+    normalizeRelationsResponse,
+    normalizeStaffResponse,
+} from './anime/animeNormalizer.js';
 
-const TENRAI_BASE = (
-    process.env.ANIME_API_BASE ?? 'https://tenrai.org/api/v4'
-).replace(/\/+$/, '');
+const DEFAULT_TTL = 30 * 60 * 1000;
+const SLOW_TTL = 6 * 60 * 60 * 1000;
+const MAX_CACHE_ENTRIES = 500;
 
-const CACHE_TTL = 5 * 60 * 1000;
-const REQUEST_TIMEOUT = 10000;
+// Reference data that changes rarely.
+const SLOW_OPERATIONS = new Set([
+    'genres',
+    'characters',
+    'animeStaff',
+    'animeRelations',
+    'characterSearch',
+    'characterById',
+    'peopleSearch',
+    'personById',
+    'producerSearch',
+    'producerById',
+]);
+
+// Must return a fresh result every time.
+const UNCACHED_OPERATIONS = new Set(['random']);
 
 const cache = new Map();
+const pendingRequests = new Map();
+
+function getActiveProvider() {
+    registerAnimeProviders();
+    return getDefaultProvider();
+}
+
+function getTtl(operation) {
+    return SLOW_OPERATIONS.has(operation) ? SLOW_TTL : DEFAULT_TTL;
+}
+
+function getCacheKey(provider, operation, args) {
+    return `${provider.id}:${operation}:${JSON.stringify(args)}`;
+}
 
 function getCached(key) {
     const entry = cache.get(key);
 
-    if (!entry) return null;
+    if (!entry) {
+        return { hit: false };
+    }
 
     if (Date.now() >= entry.expiresAt) {
         cache.delete(key);
-        return null;
+        return { hit: false };
     }
 
-    return entry.data;
+    return {
+        hit: true,
+        data: entry.data,
+    };
 }
 
-function setCached(key, data) {
+function setCached(key, data, ttl) {
+    if (cache.has(key)) {
+        cache.delete(key);
+    } else if (cache.size >= MAX_CACHE_ENTRIES) {
+        const oldestKey = cache.keys().next().value;
+
+        if (oldestKey !== undefined) {
+            cache.delete(oldestKey);
+        }
+    }
+
     cache.set(key, {
         data,
-        expiresAt: Date.now() + CACHE_TTL,
+        expiresAt: Date.now() + ttl,
     });
 }
 
-async function request(path, params = {}) {
-    const url = new URL(`${TENRAI_BASE}${path}`);
-
-    for (const [key, value] of Object.entries(params)) {
-        if (value !== undefined && value !== null && value !== '') {
-            url.searchParams.set(key, String(value));
-        }
+async function execute(provider, operation, ...args) {
+    if (UNCACHED_OPERATIONS.has(operation)) {
+        return executeProviderOperation(provider, operation, ...args);
     }
 
-    const cacheKey = url.toString();
+    const cacheKey = getCacheKey(provider, operation, args);
     const cached = getCached(cacheKey);
 
-    if (cached !== null) return cached;
+    if (cached.hit) {
+        return cached.data;
+    }
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+    const pending = pendingRequests.get(cacheKey);
 
-    try {
-        const response = await fetch(url, {
-            signal: controller.signal,
-            headers: { Accept: 'application/json' },
+    if (pending) {
+        return pending;
+    }
+
+    const request = executeProviderOperation(
+        provider,
+        operation,
+        ...args,
+    )
+        .then((data) => {
+            setCached(cacheKey, data, getTtl(operation));
+            return data;
+        })
+        .finally(() => {
+            pendingRequests.delete(cacheKey);
         });
 
-        if (!response.ok) {
-            const error = new Error(`Anime provider returned HTTP ${response.status}`);
-            error.status = response.status === 429 ? 503 : 502;
-            throw error;
-        }
+    pendingRequests.set(cacheKey, request);
 
-        const data = await response.json();
-        setCached(cacheKey, data);
+    return request;
+}
 
-        return data;
-    } catch (error) {
-        if (error.name === 'AbortError') {
-            const timeoutError = new Error('Anime provider request timed out');
-            timeoutError.status = 504;
-            throw timeoutError;
-        }
-
-        throw error;
-    } finally {
-        clearTimeout(timeout);
+function normalizeSingleResponse(response, providerId) {
+    if (response?.data && !Array.isArray(response.data)) {
+        return {
+            ...response,
+            data: normalizeAnime(response.data, providerId),
+        };
     }
+
+    return normalizeAnime(response, providerId);
+}
+
+function normalizeRecommendations(response, providerId) {
+    if (!Array.isArray(response?.data)) {
+        return response;
+    }
+
+    return {
+        ...response,
+        data: response.data.map((recommendation) => ({
+            ...recommendation,
+            entry: recommendation.entry
+                ? normalizeAnime(recommendation.entry, providerId)
+                : null,
+        })),
+    };
 }
 
 export const AnimeService = {
-    seasonNow(page = 1) {
-        return request('/seasons/now', { page });
+    async seasonNow(page = 1) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'seasonNow', page);
+
+        return normalizeAnimeResponse(response, provider.id);
     },
 
-    seasonUpcoming(page = 1) {
-        return request('/seasons/upcoming', { page });
+    async seasonUpcoming(page = 1) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'seasonUpcoming', page);
+
+        return normalizeAnimeResponse(response, provider.id);
     },
 
-    seasonPast(year, season, page = 1) {
-        return request(`/seasons/${year}/${season}`, { page });
+    async seasonPast(year, season, page = 1) {
+        const provider = getActiveProvider();
+        const response = await execute(
+            provider,
+            'seasonPast',
+            year,
+            season,
+            page,
+        );
+
+        return normalizeAnimeResponse(response, provider.id);
     },
 
-    animeById(id) {
-        return request(`/anime/${id}/full`);
+    async animeById(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'animeById', id);
+
+        return normalizeSingleResponse(response, provider.id);
     },
 
-    search(params = {}) {
-        return request('/anime', params);
+    async search(params = {}) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'search', params);
+
+        return normalizeAnimeResponse(response, provider.id);
     },
 
-    byGenre(genreId, page = 1) {
-        return request('/anime', {
+    async byGenre(genreId, page = 1) {
+        const provider = getActiveProvider();
+
+        const response = await execute(provider, 'search', {
             genres: genreId,
             page,
             order_by: 'score',
             sort: 'desc',
         });
+
+        return normalizeAnimeResponse(response, provider.id);
     },
 
-    genres() {
-        return request('/genres/anime');
+    async genres() {
+        const provider = getActiveProvider();
+        return execute(provider, 'genres');
     },
 
-    top(filter = '', page = 1) {
-        return request('/top/anime', { filter, page });
+    async top(filter = '', page = 1) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'top', filter, page);
+
+        return normalizeAnimeResponse(response, provider.id);
     },
 
-    recommendations(id) {
-        return request(`/anime/${id}/recommendations`);
+    async recommendations(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'recommendations', id);
+
+        return normalizeRecommendations(response, provider.id);
     },
 
-    random() {
-        return request('/random/anime');
+    async random() {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'random');
+
+        return normalizeSingleResponse(response, provider.id);
     },
 
-    characters(id) {
-        return request(`/anime/${id}/characters`);
+    async characters(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'characters', id);
+
+        return normalizeCharactersResponse(response);
+    },
+
+    async staff(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'animeStaff', id);
+
+        return normalizeStaffResponse(response);
+    },
+
+    async relations(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'animeRelations', id);
+
+        return normalizeRelationsResponse(response);
+    },
+
+    async characterSearch(params = {}) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'characterSearch', params);
+
+        return normalizeCharacterSearchResponse(response);
+    },
+
+    async characterById(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'characterById', id);
+
+        return normalizeCharacterProfileResponse(response, provider.id);
+    },
+
+    async peopleSearch(params = {}) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'peopleSearch', params);
+
+        return normalizePeopleResponse(response);
+    },
+
+    async personById(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'personById', id);
+
+        return normalizePersonResponse(response, provider.id);
+    },
+
+    async producerSearch(params = {}) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'producerSearch', params);
+
+        return normalizeProducersResponse(response);
+    },
+
+    async producerById(id) {
+        const provider = getActiveProvider();
+        const response = await execute(provider, 'producerById', id);
+
+        return normalizeProducerResponse(response);
     },
 };

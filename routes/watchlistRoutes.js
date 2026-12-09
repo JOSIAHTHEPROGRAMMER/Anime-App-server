@@ -1,10 +1,27 @@
-import { authenticate }                                                   from '../middlewares/authMiddleware.js';
-import { getWatchlist, getEntry, upsertEntry, updateEntry, removeEntry } from '../controllers/watchlistController.js';
+
+import { authenticate } from '../middlewares/authMiddleware.js';
+
+import {
+  getWatchlist,
+  getEntry,
+  upsertEntry,
+  updateEntry,
+  removeEntry,
+} from '../controllers/watchlistController.js';
 
 export default async function watchlistRoutes(app) {
-  app.get(   '/',          { preHandler: authenticate }, getWatchlist);
-  app.get(   '/:malId',    { preHandler: authenticate }, getEntry);
-  app.post(  '/',          { preHandler: authenticate }, upsertEntry);
-  app.patch( '/:malId',    { preHandler: authenticate }, updateEntry);
-  app.delete('/:malId',    { preHandler: authenticate }, removeEntry);
+  const options = { preHandler: authenticate };
+
+  app.get('/', options, getWatchlist);
+  app.post('/', options, upsertEntry);
+
+  // Provider-neutral endpoints.
+  app.get('/:provider/:providerId', options, getEntry);
+  app.patch('/:provider/:providerId', options, updateEntry);
+  app.delete('/:provider/:providerId', options, removeEntry);
+
+  // Legacy MAL ID endpoints.
+  app.get('/:malId', options, getEntry);
+  app.patch('/:malId', options, updateEntry);
+  app.delete('/:malId', options, removeEntry);
 }
