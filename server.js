@@ -60,16 +60,12 @@ app.register(async (instance) => {
   await animeRoutes(instance);
 }, { prefix: '/api' });
 
-if (process.env.NODE_ENV !== 'production') {
-  try {
-    await app.listen({
-      port: Number(process.env.PORT) || 3000,
-      host: '0.0.0.0',
-    });
-  } catch (error) {
-    app.log.error(error);
-    process.exit(1);
-  }
+try {
+  await app.listen({
+    port: Number(process.env.PORT) || 3000,
+    host: '0.0.0.0',
+  });
+} catch (error) {
+  app.log.error(error);
+  process.exit(1);
 }
-
-export default app;
