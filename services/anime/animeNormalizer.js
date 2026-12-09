@@ -623,3 +623,29 @@ export function normalizeRelationsResponse(response) {
         }),
     };
 }
+
+// ---------------------------------------------------------------------
+// Genres
+// ---------------------------------------------------------------------
+
+/**
+ * Normalizes the genre list used by the browse filters. Entries with no id
+ * can't be filtered on, so they are dropped.
+ *
+ * @param {object} response
+ */
+export function normalizeGenresResponse(response) {
+    return {
+        data: mapValid(response?.data, (genre) => {
+            if (!hasId(genre)) {
+                return null;
+            }
+
+            return {
+                externalIds: { malId: genre.mal_id },
+                name: typeof genre.name === 'string' ? genre.name : '',
+                count: typeof genre.count === 'number' ? genre.count : null,
+            };
+        }),
+    };
+}

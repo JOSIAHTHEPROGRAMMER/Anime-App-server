@@ -13,6 +13,7 @@ import {
     normalizeProducerResponse,
     normalizeRelationsResponse,
     normalizeStaffResponse,
+    normalizeGenresResponse,
 } from './anime/animeNormalizer.js';
 
 const DEFAULT_TTL = 30 * 60 * 1000;
@@ -207,7 +208,9 @@ export const AnimeService = {
 
     async genres() {
         const provider = getActiveProvider();
-        return execute(provider, 'genres');
+        const response = await execute(provider, 'genres');
+
+        return normalizeGenresResponse(response);
     },
 
     async top(filter = '', page = 1) {

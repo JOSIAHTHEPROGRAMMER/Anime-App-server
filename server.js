@@ -29,7 +29,9 @@ await app.register(jwt, {
 });
 
 await app.register(multipart, {
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+  },
 });
 
 app.decorate('authenticate', async (request, reply) => {
@@ -58,18 +60,16 @@ app.register(async (instance) => {
   await animeRoutes(instance);
 }, { prefix: '/api' });
 
-const PORT = Number(process.env.PORT) || 3000;
-
-export default async (req, res) => {
-  await app.ready();
-  app.server.emit('request', req, res);
-};
-
 if (process.env.NODE_ENV !== 'production') {
   try {
-    await app.listen({ port: PORT, host: '0.0.0.0' });
+    await app.listen({
+      port: Number(process.env.PORT) || 3000,
+      host: '0.0.0.0',
+    });
   } catch (error) {
     app.log.error(error);
     process.exit(1);
   }
 }
+
+export default app;
