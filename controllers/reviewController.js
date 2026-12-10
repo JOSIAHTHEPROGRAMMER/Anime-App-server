@@ -1,5 +1,6 @@
 import Review from '../models/Review.js';
 import Activity from '../models/Activity.js';
+import User from '../models/User.js';
 import { AnimeService } from '../services/animeService.js';
 
 const PAGE_SIZE = 20;
@@ -7,6 +8,7 @@ const MAX_PAGE = 500;
 const MAX_BODY_LENGTH = 5000;
 const MAX_IMAGE_URL_LENGTH = 500;
 const MAX_TITLE_LENGTH = 300;
+const MAX_USERNAME_LENGTH = 100;
 
 /**
  * Identity for reads and deletes, from the URL. Writes don't use this: they
@@ -90,24 +92,46 @@ async function getViewerId(request) {
   }
 }
 
+function likedBy(review, viewerId) {
+  return viewerId !== null
+    && (review.likes ?? []).some((id) => id.toString() === viewerId);
+}
+
 /**
  * Expects `userId` to be populated with username and avatarUrl. The raw likes
  * array is never exposed, only its size and whether the viewer is in it.
  */
 function toPublicReview(review, viewerId) {
-  const likes = review.likes ?? [];
-
   return {
     _id: review._id,
     rating: review.rating,
     body: review.body,
-    likes: likes.length,
-    likedByMe: viewerId !== null
-      && likes.some((id) => id.toString() === viewerId),
+    likes: (review.likes ?? []).length,
+    likedByMe: likedBy(review, viewerId),
     user: {
       username: review.userId.username,
       avatarUrl: review.userId.avatarUrl,
     },
+    createdAt: review.createdAt,
+    updatedAt: review.updatedAt,
+  };
+}
+
+/**
+ * The shape used on a profile: the reviewer is already known, so the anime is
+ * what identifies each review. Reviews written before titles were stored have
+ * empty `animeTitle` and `imageUrl` until they are next edited.
+ */
+function toProfileReview(review, viewerId) {
+  return {
+    _id: review._id,
+    malId: review.malId ?? null,
+    animeTitle: review.animeTitle || '',
+    imageUrl: review.imageUrl || '',
+    rating: review.rating,
+    body: review.body,
+    likes: (review.likes ?? []).length,
+    likedByMe: likedBy(review, viewerId),
     createdAt: review.createdAt,
     updatedAt: review.updatedAt,
   };
@@ -170,6 +194,46 @@ export async function getReviewsForAnime(request, reply) {
       .map((review) => toPublicReview(review, viewerId)),
     mine: mine?.userId ? toPublicReview(mine, viewerId) : null,
     summary,
+    page,
+    hasMore: rows.length > PAGE_SIZE,
+  });
+}
+
+export async function getReviewsByUser(request, reply) {
+  const { username } = request.params;
+
+  if (
+    typeof username !== 'string'
+    || !username
+    || username.length > MAX_USERNAME_LENGTH
+  ) {
+    return reply.code(404).send({ error: 'User not found' });
+  }
+
+  const page = parsePage(request.query.page);
+
+  if (page === null) {
+    return reply.code(400).send({ error: 'Invalid page number' });
+  }
+
+  const user = await User.findOne({ username }).select('_id');
+
+  if (!user) {
+    return reply.code(404).send({ error: 'User not found' });
+  }
+
+  const viewerId = await getViewerId(request);
+
+  const rows = await Review.find({ userId: user._id })
+    .sort({ createdAt: -1 })
+    .skip((page - 1) * PAGE_SIZE)
+    // One extra row tells us whether there is another page.
+    .limit(PAGE_SIZE + 1);
+
+  return reply.send({
+    data: rows
+      .slice(0, PAGE_SIZE)
+      .map((review) => toProfileReview(review, viewerId)),
     page,
     hasMore: rows.length > PAGE_SIZE,
   });
@@ -243,6 +307,12 @@ export async function upsertReview(request, reply) {
     });
   }
 
+  const resolvedMalId = anime.externalIds?.malId ?? malId;
+  const animeTitle = (
+    anime.titles.english || anime.titles.default || 'Untitled anime'
+  ).slice(0, MAX_TITLE_LENGTH);
+  const imageUrl = safeImageUrl(anime.images?.large ?? anime.images?.image);
+
   const filter = {
     userId: request.user._id,
     provider: anime.provider,
@@ -254,12 +324,16 @@ export async function upsertReview(request, reply) {
   let review;
 
   try {
+    // The title and poster are refreshed on every save, which also fills them
+    // in for reviews written before they were stored.
     review = await Review.findOneAndUpdate(
       filter,
       {
         rating,
         body: text,
-        malId: anime.externalIds?.malId ?? malId,
+        malId: resolvedMalId,
+        animeTitle,
+        imageUrl,
       },
       {
         upsert: true,
@@ -285,11 +359,9 @@ export async function upsertReview(request, reply) {
         action: 'reviewed',
         provider: anime.provider,
         providerId: anime.providerId,
-        malId: anime.externalIds?.malId ?? malId,
-        animeTitle: (
-          anime.titles.english || anime.titles.default || 'Untitled anime'
-        ).slice(0, MAX_TITLE_LENGTH),
-        imageUrl: safeImageUrl(anime.images?.large ?? anime.images?.image),
+        malId: resolvedMalId,
+        animeTitle,
+        imageUrl,
       });
     } catch (error) {
       // The review is saved, so a feed hiccup must not fail the request.
@@ -320,6 +392,19 @@ export async function removeReview(request, reply) {
 
   if (!review) {
     return reply.code(404).send({ error: 'Review not found' });
+  }
+
+  // A deleted review shouldn't linger in followers' feeds.
+  try {
+    await Activity.deleteMany({
+      userId: request.user._id,
+      provider: review.provider,
+      providerId: review.providerId,
+      action: 'reviewed',
+    });
+  } catch (error) {
+    // The review is gone, so a feed hiccup must not fail the request.
+    request.log.warn({ err: error }, 'Could not remove review activity');
   }
 
   return reply.code(204).send();

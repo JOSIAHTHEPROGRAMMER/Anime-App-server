@@ -1,4 +1,3 @@
-
 import mongoose from 'mongoose';
 
 const reviewSchema = new mongoose.Schema({
@@ -23,6 +22,18 @@ const reviewSchema = new mongoose.Schema({
     type: Number,
     default: null,
   },
+  // Copied from the catalogue when the review is saved, so a profile can list
+  // reviews without looking every anime up again. Reviews written before
+  // these fields existed have them empty until they are next edited.
+  animeTitle: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  imageUrl: {
+    type: String,
+    default: '',
+  },
   rating: {
     type: Number,
     required: true,
@@ -44,5 +55,8 @@ reviewSchema.index(
   { userId: 1, provider: 1, providerId: 1 },
   { unique: true },
 );
+
+// A profile lists a user's reviews, newest first.
+reviewSchema.index({ userId: 1, createdAt: -1 });
 
 export default mongoose.model('Review', reviewSchema);

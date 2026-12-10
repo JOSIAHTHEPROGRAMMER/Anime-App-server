@@ -1,8 +1,8 @@
-
 import { authenticate } from '../middlewares/authMiddleware.js';
 
 import {
   getReviewsForAnime,
+  getReviewsByUser,
   getMyReview,
   upsertReview,
   removeReview,
@@ -15,6 +15,7 @@ export default async function reviewRoutes(app) {
   // Public review retrieval.
   app.get('/anime/:provider/:providerId', getReviewsForAnime);
   app.get('/anime/:malId', getReviewsForAnime);
+  app.get('/user/:username', getReviewsByUser);
 
   // Authenticated review management.
   app.get('/anime/:provider/:providerId/mine', protectedRoute, getMyReview);
