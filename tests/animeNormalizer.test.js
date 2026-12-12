@@ -48,8 +48,8 @@ test('normalizes an anime record', () => {
 
     assert.equal(result.episodes, 12);
     assert.equal(result.score, 8.5);
-    assert.deepEqual(result.genres, sampleAnime.genres);
-    assert.deepEqual(result.studios, sampleAnime.studios);
+    assert.deepEqual(result.genres, [{ externalIds: { malId: 1 }, name: 'Action' }]);
+    assert.deepEqual(result.studios, [{ externalIds: { malId: 1 }, name: 'Example Studio' }]);
 });
 
 test('normalizes provider-specific IDs without a MAL ID', () => {

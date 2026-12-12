@@ -12,6 +12,103 @@ const USERNAME_PATTERN = /^[\w.-]+$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CLOUDINARY_URL_PREFIX = 'https://res.cloudinary.com/';
 
+// ---------------------------------------------------------------------------
+// Per-account login throttle
+//
+// Counts failed attempts per email in memory. State lives in this server
+// instance only: on serverless it resets on cold starts and each instance keeps
+// its own count, so this is a speed bump, not a wall.
+// ---------------------------------------------------------------------------
+
+const DEFAULT_LOGIN_MAX_FAILURES = 8;
+const DEFAULT_LOGIN_LOCK_MINUTES = 15;
+const MAX_THROTTLE_ENTRIES = 5000;
+
+/** @type {Map<string, { failures: number, windowStart: number, lockedUntil: number }>} */
+const loginAttempts = new Map();
+
+// Read at call time so values from .env are used however the file is loaded.
+function readPositiveInt(name, fallback) {
+  const value = Number.parseInt(process.env[name] ?? '', 10);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
+}
+
+function maxLoginFailures() {
+  return readPositiveInt('LOGIN_MAX_FAILURES', DEFAULT_LOGIN_MAX_FAILURES);
+}
+
+function lockDurationMs() {
+  return readPositiveInt('LOGIN_LOCK_MINUTES', DEFAULT_LOGIN_LOCK_MINUTES) * 60_000;
+}
+
+function throttleKey(email) {
+  return email.trim().toLowerCase().slice(0, MAX_EMAIL_LENGTH);
+}
+
+function isExpired(entry, now, lockMs) {
+  return entry.lockedUntil
+    ? entry.lockedUntil <= now
+    : now - entry.windowStart >= lockMs;
+}
+
+/** Milliseconds left on an active lock, or 0 when the account is not locked. */
+function lockRemainingMs(key, now) {
+  const entry = loginAttempts.get(key);
+  if (!entry) return 0;
+
+  if (isExpired(entry, now, lockDurationMs())) {
+    loginAttempts.delete(key);
+    return 0;
+  }
+
+  return entry.lockedUntil > now ? entry.lockedUntil - now : 0;
+}
+
+function recordFailedLogin(key, now) {
+  const lockMs = lockDurationMs();
+  let entry = loginAttempts.get(key);
+
+  if (!entry || isExpired(entry, now, lockMs))
+    entry = { failures: 0, windowStart: now, lockedUntil: 0 };
+
+  entry.failures += 1;
+  if (entry.failures >= maxLoginFailures()) entry.lockedUntil = now + lockMs;
+
+  // Delete first so the entry moves to the end and the oldest stays first.
+  loginAttempts.delete(key);
+  loginAttempts.set(key, entry);
+
+  if (loginAttempts.size > MAX_THROTTLE_ENTRIES) {
+    for (const [storedKey, stored] of loginAttempts) {
+      if (isExpired(stored, now, lockMs)) loginAttempts.delete(storedKey);
+    }
+
+    while (loginAttempts.size > MAX_THROTTLE_ENTRIES) {
+      const oldest = loginAttempts.keys().next().value;
+      loginAttempts.delete(oldest);
+    }
+  }
+}
+
+function clearFailedLogins(key) {
+  loginAttempts.delete(key);
+}
+
+// Compared against when the email does not exist, so a missing account takes
+// about as long to answer as a wrong password. Same cost factor as register.
+let dummyHashPromise;
+function getDummyHash() {
+  dummyHashPromise ??= bcrypt.hash('not-a-real-password', 10);
+  return dummyHashPromise;
+}
+
+function lockedMessage(remainingMs) {
+  const minutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+  return `Too many failed attempts. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`;
+}
+
+// ---------------------------------------------------------------------------
+
 function signToken(app, user) {
   return app.jwt.sign({ id: user._id }, { expiresIn: '7d' });
 }
@@ -136,13 +233,30 @@ export async function login(request, reply) {
   if (!isNonEmptyString(email) || typeof password !== 'string' || !password)
     return reply.code(400).send({ error: 'Email and password are required' });
 
-  const user = await User.findOne({ email: email.trim().toLowerCase() });
-  if (!user)
-    return reply.code(401).send({ error: 'Invalid credentials' });
+  const cleanEmail = email.trim().toLowerCase();
+  const key = throttleKey(email);
+  const now = Date.now();
 
-  const match = await bcrypt.compare(password, user.password);
-  if (!match)
+  // A locked account is refused before any database or bcrypt work.
+  const remainingMs = lockRemainingMs(key, now);
+  if (remainingMs > 0)
+    return reply
+      .code(429)
+      .header('Retry-After', Math.ceil(remainingMs / 1000))
+      .send({ error: lockedMessage(remainingMs) });
+
+  const user = await User.findOne({ email: cleanEmail });
+
+  // Unknown email and wrong password take the same path and give the same
+  // answer, so nothing reveals which emails have accounts.
+  const match = await bcrypt.compare(password, user ? user.password : await getDummyHash());
+
+  if (!user || !match) {
+    recordFailedLogin(key, now);
     return reply.code(401).send({ error: 'Invalid credentials' });
+  }
+
+  clearFailedLogins(key);
 
   const token = signToken(request.server, user);
   reply.send({ token, user: safeUser(user) });

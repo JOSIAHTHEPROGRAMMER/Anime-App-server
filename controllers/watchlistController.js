@@ -86,16 +86,46 @@ function isValidImageUrl(value) {
   }
 }
 
-function recordActivity(userId, entry) {
-  return Activity.create({
+// Status entries only: a review's entry belongs to the review, not the list.
+function statusActivityFilter(userId, entry) {
+  return {
     userId,
-    action: actionLabel(entry.status),
     provider: entry.provider,
     providerId: entry.providerId,
-    malId: entry.malId,
-    animeTitle: entry.title,
-    imageUrl: entry.imageUrl,
-  });
+    action: { $ne: 'reviewed' },
+  };
+}
+
+/**
+ * The feed shows each person's latest status for an anime, not a history, so
+ * recording a new one replaces the old ones. A feed failure never fails the
+ * request: the list change is already saved.
+ */
+async function recordActivity(request, entry) {
+  try {
+    await Activity.deleteMany(statusActivityFilter(request.user._id, entry));
+
+    await Activity.create({
+      userId: request.user._id,
+      action: actionLabel(entry.status),
+      provider: entry.provider,
+      providerId: entry.providerId,
+      malId: entry.malId,
+      animeTitle: entry.title,
+      imageUrl: entry.imageUrl,
+    });
+  } catch (error) {
+    request.log.warn({ err: error }, 'Could not record watchlist activity');
+  }
+}
+
+// An anime taken off the list shouldn't linger in followers' feeds.
+async function clearActivity(request, entry) {
+  try {
+    await Activity.deleteMany(statusActivityFilter(request.user._id, entry));
+  } catch (error) {
+    request.log.warn({ err: error }, 'Could not remove watchlist activity');
+  }
 }
 
 export async function getWatchlist(request, reply) {
@@ -209,7 +239,7 @@ export async function upsertEntry(request, reply) {
     && status !== existingEntry.status;
 
   if (!existingEntry || statusChanged) {
-    await recordActivity(request.user._id, entry);
+    await recordActivity(request, entry);
   }
 
   return reply.code(existingEntry ? 200 : 201).send(entry);
@@ -266,7 +296,7 @@ export async function updateEntry(request, reply) {
   await entry.save();
 
   if (statusChanged) {
-    await recordActivity(request.user._id, entry);
+    await recordActivity(request, entry);
   }
 
   return reply.send(entry);
@@ -286,6 +316,8 @@ export async function removeEntry(request, reply) {
   if (!entry) {
     return reply.code(404).send({ error: 'Entry not found' });
   }
+
+  await clearActivity(request, entry);
 
   return reply.code(204).send();
 }

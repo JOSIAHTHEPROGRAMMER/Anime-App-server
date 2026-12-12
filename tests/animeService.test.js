@@ -47,6 +47,15 @@ const testProvider = {
         recommendations: true,
         random: true,
         characters: true,
+        animeStaff: false,
+        animeReviews: false,
+        animeRelations: false,
+        characterSearch: false,
+        characterById: false,
+        peopleSearch: false,
+        personById: false,
+        producerSearch: false,
+        producerById: false,
     },
 
     async seasonNow() {
@@ -116,7 +125,14 @@ const testProvider = {
 
         return {
             data: [{
-                character: { name: 'Example Character' },
+                character: {
+                    mal_id: 77,
+                    name: 'Example Character',
+                    images: { jpg: { image_url: 'https://example.com/char.jpg' } },
+                },
+                role: 'Main',
+                favorites: 5,
+                voice_actors: [],
             }],
         };
     },
@@ -185,7 +201,8 @@ test('anime service returns genres and characters without anime normalization', 
     const characters = await AnimeService.characters(12345);
 
     assert.equal(genres.data[0].name, 'Action');
-    assert.equal(characters.data[0].character.name, 'Example Character');
+    assert.equal(characters.data[0].name, 'Example Character');
+    assert.equal(characters.data[0].externalIds.malId, 77);
 });
 
 test('anime service caches repeated season requests', async () => {
