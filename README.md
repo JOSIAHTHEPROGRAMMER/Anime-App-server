@@ -29,7 +29,7 @@ Backend REST API for WGWAnime. Handles authentication, watchlist tracking, revie
 | POST   | `/login`         | -    | Login, returns JWT |
 | GET    | `/me`            | JWT  | Get current user   |
 | PATCH  | `/me`            | JWT  | Update profile     |
-| PATCH  | `/upload-avatar` | JWT  | Update profile     |
+| POST   | `/upload-avatar` | JWT  | Update profile     |
 
 ### Watchlist `/api/watchlist`
 
@@ -43,13 +43,14 @@ Backend REST API for WGWAnime. Handles authentication, watchlist tracking, revie
 
 ### Reviews `/api/reviews`
 
-| Method | Route                | Auth | Description             |
-| ------ | -------------------- | ---- | ----------------------- |
-| GET    | `/anime/:malId`      | -    | Get reviews for anime   |
-| GET    | `/anime/:malId/mine` | JWT  | Get your review         |
-| POST   | `/`                  | JWT  | Create or update review |
-| DELETE | `/anime/:malId`      | JWT  | Delete your review      |
-| POST   | `/:reviewId/like`    | JWT  | Toggle like             |
+| Method | Route                | Auth | Description              |
+| ------ | -------------------- | ---- | ------------------------ |
+| GET    | `/anime/:malId`      | -    | Get reviews for anime    |
+| GET    | `/anime/:malId/mine` | JWT  | Get your review          |
+| GET    | /anime/:malId/mine   | JWT  | Your review for an anime |
+| POST   | `/`                  | JWT  | Create or update review  |
+| DELETE | `/anime/:malId`      | JWT  | Delete your review       |
+| POST   | `/:reviewId/like`    | JWT  | Toggle like              |
 
 ### Social `/api/social`
 
@@ -163,4 +164,4 @@ Set all `.env` variables in your Vercel project settings under Environment Varia
 
 ## Related
 
-- [WGWAnime Frontend](https://github.com/JOSIAHTHEPROGRAMMER/Anime-App) - Vanilla JS client
+- [WGWAnime Frontend](https://github.com/JOSIAHTHEPROGRAMMER/Anime-App): SvelteKit client for this API
