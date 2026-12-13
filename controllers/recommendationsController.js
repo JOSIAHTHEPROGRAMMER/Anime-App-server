@@ -1,4 +1,5 @@
 import Watchlist from '../models/Watchlist.js';
+import User from '../models/User.js';
 import { ask } from '../configs/ai.js';
 import { AnimeService } from '../services/animeService.js';
 import { normalizeTitle, resolveTitle } from '../services/anime/titleResolver.js';
@@ -10,6 +11,7 @@ const MAX_WATCHLIST_ENTRIES = 1000;
 const MAX_CANDIDATES = 14;
 const MAX_TITLE_LENGTH = 100;
 const MAX_REASON_LENGTH = 300;
+const MAX_DISMISSED = 500;
 const AI_TIMEOUT_MS = 25000;
 
 const USER_TTL = 6 * 60 * 60 * 1000;
@@ -308,7 +310,12 @@ export async function getRecommendations(request, reply) {
     }
 
     const exclude = {
-      ids: new Set(entries.map((entry) => entry.malId).filter((id) => id !== null)),
+      ids: new Set([
+        ...entries.map((entry) => entry.malId).filter((id) => id !== null),
+        // Dismissed picks are filtered after the AI's list is cached, so a
+        // dismissal takes effect at once with no new AI call.
+        ...(request.user.dismissedAnime ?? []),
+      ]),
       titles: new Set(entries.map((entry) => normalizeTitle(entry.title)).filter(Boolean)),
     };
 
@@ -367,7 +374,39 @@ export async function getSimilarTo(request, reply) {
   }
 }
 
-// Dismissal was never stored. This stays a no-op until a model exists for it.
+// Adds the anime to the user's dismissed list. Repeats do nothing, and only
+// the newest MAX_DISMISSED ids are kept, so the list can't grow forever.
 export async function dismissRecommendation(request, reply) {
+  const malId = parseMalId(request.params.providerId ?? request.params.malId);
+
+  if (malId === null) {
+    return reply.code(400).send({ error: 'Invalid request' });
+  }
+
+  const id = Number(malId);
+
+  await User.updateOne(
+    { _id: request.user._id, dismissedAnime: { $ne: id } },
+    { $push: { dismissedAnime: { $each: [id], $slice: -MAX_DISMISSED } } },
+  );
+
   return reply.send({ message: 'Dismissed' });
+}
+
+
+// Takes the anime back off the dismissed list. Restoring something that was
+// never dismissed does nothing.
+export async function restoreRecommendation(request, reply) {
+  const malId = parseMalId(request.params.providerId ?? request.params.malId);
+
+  if (malId === null) {
+    return reply.code(400).send({ error: 'Invalid request' });
+  }
+
+  await User.updateOne(
+    { _id: request.user._id },
+    { $pull: { dismissedAnime: Number(malId) } },
+  );
+
+  return reply.send({ message: 'Restored' });
 }

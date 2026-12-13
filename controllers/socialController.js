@@ -8,7 +8,11 @@ const MAX_FEED_PAGE = 500;
 const MAX_USERNAME_LENGTH = 100;
 const MAX_SEARCH_LENGTH = 50;
 const MAX_PUBLIC_WATCHLIST = 200;
-const MAX_FOLLOW_LIST = 200;
+const FOLLOW_PAGE_SIZE = 50;
+const MAX_FOLLOW_PAGE = 500;
+
+
+
 const STATUSES = ['watching', 'completed', 'planning', 'paused', 'dropped'];
 
 // Strict on purpose: Mongoose's own check also accepts any 12-character string.
@@ -231,38 +235,48 @@ export async function searchUsers(request, reply) {
   return reply.send({ data });
 }
 
-export async function getFollowers(request, reply) {
+async function listConnections(request, reply, field) {
   if (!isUserId(request.params.userId)) {
     return reply.code(400).send({ error: 'Invalid user ID' });
   }
 
-  const user = await User.findById(request.params.userId).populate({
-    path: 'followers',
-    select: 'username avatarUrl',
-    options: { limit: MAX_FOLLOW_LIST },
+  const page = Number.parseInt(request.query.page ?? '1', 10);
+
+  if (!Number.isSafeInteger(page) || page < 1 || page > MAX_FOLLOW_PAGE) {
+    return reply.code(400).send({ error: 'Invalid page number' });
+  }
+
+  const skip = (page - 1) * FOLLOW_PAGE_SIZE;
+
+  // Only the ids for this page leave the database. One extra id tells us
+  // whether there is another page.
+  const user = await User.findById(request.params.userId).select({
+    [field]: { $slice: [skip, FOLLOW_PAGE_SIZE + 1] },
   });
 
   if (!user) {
     return reply.code(404).send({ error: 'User not found' });
   }
 
-  return reply.send({ data: user.followers });
+  const ids = user[field];
+  const hasMore = ids.length > FOLLOW_PAGE_SIZE;
+  const pageIds = ids.slice(0, FOLLOW_PAGE_SIZE);
+
+  const found = await User.find({ _id: { $in: pageIds } }).select('username avatarUrl');
+  const byId = new Map(found.map((entry) => [entry._id.toString(), entry]));
+
+  // Keeps the stored order, and skips accounts that no longer exist.
+  const data = pageIds
+    .map((id) => byId.get(id.toString()))
+    .filter(Boolean);
+
+  return reply.send({ data, hasMore });
 }
 
-export async function getFollowing(request, reply) {
-  if (!isUserId(request.params.userId)) {
-    return reply.code(400).send({ error: 'Invalid user ID' });
-  }
+export function getFollowers(request, reply) {
+  return listConnections(request, reply, 'followers');
+}
 
-  const user = await User.findById(request.params.userId).populate({
-    path: 'following',
-    select: 'username avatarUrl',
-    options: { limit: MAX_FOLLOW_LIST },
-  });
-
-  if (!user) {
-    return reply.code(404).send({ error: 'User not found' });
-  }
-
-  return reply.send({ data: user.following });
+export function getFollowing(request, reply) {
+  return listConnections(request, reply, 'following');
 }

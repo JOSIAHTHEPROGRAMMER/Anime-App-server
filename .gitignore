@@ -38,3 +38,4 @@ coverage/
 .cache/
 .next/
 scripts/migrateAnimeIdentity.js
+scripts/sweepActivity.js

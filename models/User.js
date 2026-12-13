@@ -11,6 +11,7 @@ const userSchema = new mongoose.Schema({
   watchlistPublic: { type: Boolean, default: false },
   following: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
   followers: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+  dismissedAnime: [{ type: Number }],
 }, { timestamps: true });
 
 export default mongoose.model('User', userSchema);
