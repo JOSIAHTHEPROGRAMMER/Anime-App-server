@@ -365,9 +365,6 @@ backend/
 │       └── providers/
 │           ├── tenrai.js       - default provider
 │           └── jikan.js
-├── scripts/
-│   ├── migrateAnimeIdentity.js - one-off migration, already run
-│   └── sweepActivity.js        - one-off feed cleanup
 └── tests/
     ├── animeNormalizer.test.js
     ├── animeService.test.js
@@ -430,38 +427,268 @@ The server runs at `http://localhost:3000`. Hit `GET /` to confirm it's live. Th
 
 ---
 
-## Testing
+## Deployment
+
+The backend is deployed to [Vercel](https://vercel.com) as a serverless function. Every incoming request is routed through `server.js`, which exports the Fastify request handler for Vercel.
+
+### 1. Prepare the repository
+
+Before deploying, make sure the following files are committed to your GitHub repository:
+
+- `server.js`
+- `vercel.json`
+- `package.json`
+- `.env.example`
+
+Your `.env` file must **never** be committed. It contains private credentials and should remain local.
+
+Verify that the project builds and tests pass locally:
 
 ```bash
+npm install
 npm test
 ```
 
-This runs Node's built-in test runner (`node --test`) over `tests/`: the normalizer, the service's caching and request sharing, and the title matcher. No test database or network is needed.
+### 2. Configure MongoDB Atlas
 
----
+The API uses MongoDB Atlas for persistent storage.
 
-## Maintenance scripts
+1. Visit [MongoDB Atlas](https://www.mongodb.com/atlas) and sign in.
+2. Select the cluster used by the application.
+3. Navigate to **Database Access**.
+4. Create a database user with a username and password.
+5. Navigate to **Network Access**.
+6. Add an IP access rule that allows connections from your deployment environment.
 
-Run these directly with `node`. They need a working `.env`.
+For Vercel deployments, serverless functions do not have a fixed outbound IP by default. You may need to allow access from all IP addresses (`0.0.0.0/0`) unless using a Vercel networking solution that provides static outbound IPs.
 
-```bash
-node scripts/sweepActivity.js           # dry run: counts and samples only
-node scripts/sweepActivity.js --apply   # deletes duplicate and orphaned feed rows
+Use a strong database password and restrict database permissions to the minimum required.
+
+7. Navigate to **Database → Connect → Drivers**.
+8. Copy the MongoDB connection string.
+
+It should resemble:
+
+```env
+mongodb+srv://<username>:<password>@<cluster>.mongodb.net/<database>
 ```
 
-The sweep never touches "reviewed" rows and is safe to run more than once. `migrateAnimeIdentity.js` was a one-off migration to the provider-independent identity fields and has already been run.
+Replace the placeholders with your database credentials. URL-encode special characters in the password.
 
----
+### 3. Import the project into Vercel
 
-## Deployment
+1. Visit [Vercel Dashboard](https://vercel.com/dashboard).
+2. Select **Add New → Project**.
+3. Connect your GitHub account if it is not already connected.
+4. Find and import `Anime-App-server`.
+5. Configure the project settings:
 
-Deploys as a serverless function on Vercel. `vercel.json` routes all traffic through `server.js`, which exports the request handler and only starts its own listener when `VERCEL` is unset.
+| Setting          | Value         |
+| ---------------- | ------------- |
+| Framework Preset | Other         |
+| Root Directory   | `./`          |
+| Build Command    | Leave empty   |
+| Output Directory | Leave empty   |
+| Install Command  | `npm install` |
+
+The backend does not require a frontend build command. Vercel executes the serverless function through the configured routing rules.
+
+### 4. Configure environment variables
+
+Before deploying, open **Project Settings → Environment Variables**.
+
+Add the following variables:
+
+| Variable                | Description                                     |
+| ----------------------- | ----------------------------------------------- |
+| `MONGODB_URI`           | MongoDB Atlas connection string                 |
+| `JWT_SECRET`            | Long, randomly generated signing secret         |
+| `GROQ_API_KEY`          | Groq API key                                    |
+| `GROQ_MODEL`            | Model identifier supported by your Groq account |
+| `ANIME_PROVIDER`        | Selected anime data provider                    |
+| `ANIME_API_BASE`        | Provider API base URL                           |
+| `CLOUDINARY_CLOUD`      | Cloudinary cloud name                           |
+| `CLOUDINARY_API_KEY`    | Cloudinary API key                              |
+| `CLOUDINARY_API_SECRET` | Cloudinary API secret                           |
+| `CORS_ORIGINS`          | Allowed website origins                         |
+
+Recommended production values:
+
+```env
+ANIME_PROVIDER=tenrai
+ANIME_API_BASE=https://tenrai.org/api/v1
+CORS_ORIGINS=https://your-frontend-domain.vercel.app
+```
+
+Generate a strong JWT secret locally rather than reusing a password:
 
 ```bash
+node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
+```
+
+**Important:**
+
+- Select Production, Preview, and Development environments as appropriate for each variable.
+- Do not include quotation marks around values unless they are part of the actual value.
+- Do not add `.env` to the Vercel project.
+- Keep API keys and database credentials out of GitHub.
+- Ensure `CORS_ORIGINS` contains the exact frontend origin, without a trailing slash.
+
+### 5. Configure the Vercel deployment
+
+The repository includes a `vercel.json` file that directs incoming requests to the Fastify application.
+
+The configuration should resemble:
+
+```json
+{
+  "version": 2,
+  "builds": [
+    {
+      "src": "server.js",
+      "use": "@vercel/node"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "server.js"
+    }
+  ]
+}
+```
+
+This configuration:
+
+- Uses Vercel's Node.js runtime.
+- Routes API requests through `server.js`.
+- Allows Fastify to handle routing, plugins, middleware and controllers.
+- Avoids deploying individual API routes as separate functions.
+
+Make sure the configuration matches the actual entry point and deployment setup in the repository.
+
+### 6. Deploy the backend
+
+Once the environment variables and project settings are configured:
+
+1. Return to the Vercel project overview.
+2. Select **Deploy**.
+3. Wait for the build and deployment process to finish.
+4. Open the generated deployment URL.
+
+You can also deploy from the command line:
+
+```bash
+npm install -g vercel
+vercel login
+vercel link
 vercel --prod
 ```
 
-Set every variable from your `.env` in the Vercel project settings under Environment Variables. Set `CORS_ORIGINS` to your site's origin. MongoDB Atlas must allow connections from Vercel.
+The first CLI deployment may ask you to select a team and link the local directory to your Vercel project.
+
+For subsequent deployments, pushing changes to the connected GitHub repository automatically triggers a new deployment.
+
+### 7. Verify the deployment
+
+After deployment, test the API using its generated Vercel URL.
+
+Replace `your-backend.vercel.app` with the actual deployment domain.
+
+**Health check**
+
+```http
+GET https://your-backend.vercel.app/
+```
+
+Expected result: a successful response confirming that the API is running.
+
+**Anime catalogue**
+
+```http
+GET https://your-backend.vercel.app/api/anime
+```
+
+**Current season**
+
+```http
+GET https://your-backend.vercel.app/api/seasons/now
+```
+
+**Authentication**
+
+```http
+POST https://your-backend.vercel.app/api/auth/register
+```
+
+Test registration and login using a valid JSON request body.
+
+Also verify that protected endpoints reject requests without a valid JWT.
+
+### 8. Configure the frontend
+
+Once the backend is deployed, configure the SvelteKit frontend to use its production URL.
+
+Set the appropriate backend environment variable in the frontend's Vercel project:
+
+```env
+API_BASE_URL=https://your-backend.vercel.app/api
+```
+
+Use the actual variable name expected by the frontend implementation.
+
+The SvelteKit server should make authenticated requests to the backend using the JWT stored in its httpOnly session cookie.
+
+The browser should not receive the JWT or communicate directly with protected backend endpoints.
+
+Make sure the frontend's origin is included in the backend's `CORS_ORIGINS` configuration wherever browser-originated requests are required.
+
+### 9. Troubleshooting
+
+| Problem                           | Possible cause                                    | What to check                             |
+| --------------------------------- | ------------------------------------------------- | ----------------------------------------- |
+| 500 Internal Server Error         | Missing environment variable or runtime exception | Vercel Runtime Logs                       |
+| MongoDB connection failure        | Incorrect URI or network access restriction       | Atlas Network Access and credentials      |
+| JWT errors                        | Missing or inconsistent secret                    | `JWT_SECRET`                              |
+| AI recommendations fail           | Invalid API key or unsupported model              | Groq credentials and `GROQ_MODEL`         |
+| Anime requests fail               | Provider unavailable or rate limited              | Provider configuration and Runtime Logs   |
+| CORS errors                       | Frontend origin not allowed                       | `CORS_ORIGINS`                            |
+| 404 responses                     | Incorrect routing configuration                   | `vercel.json` and `server.js`             |
+| Works locally but fails on Vercel | Environment or serverless runtime differences     | Production environment variables and logs |
+
+**Viewing deployment logs**
+
+1. Open the project in Vercel.
+2. Navigate to **Deployments**.
+3. Select the latest deployment.
+4. Open **Functions** or **Runtime Logs**.
+5. Inspect the request logs and error stack traces.
+
+The application uses generic public error messages, so internal errors should be investigated through server-side logs rather than exposed to clients.
+
+### Deployment architecture
+
+```mermaid
+flowchart TD
+    GH["GitHub Repository"] -->|"Push changes"| V["Vercel Deployment"]
+    V --> BUILD["Install dependencies"]
+    BUILD --> FUNC["Fastify Serverless Function"]
+    FUNC --> DB[("MongoDB Atlas")]
+    FUNC --> AI["Groq API"]
+    FUNC --> CL["Cloudinary"]
+    FUNC --> AP["Anime Data Provider"]
+    CLIENT["SvelteKit Frontend"] -->|"REST + Bearer JWT"| FUNC
+```
+
+### Production considerations
+
+- Vercel serverless instances are temporary. In-memory caches, rate-limit counters and login locks are not shared between instances and can reset between invocations.
+- MongoDB connections should be reused across invocations where possible.
+- Avoid relying on local filesystem persistence.
+- Monitor upstream provider rate limits, particularly when multiple serverless instances are active.
+- Use Vercel's deployment logs to investigate runtime errors.
+- Keep production credentials in Vercel environment variables.
+- Consider a shared Redis-backed store if globally consistent rate limiting or caching becomes necessary.
 
 ---
 
